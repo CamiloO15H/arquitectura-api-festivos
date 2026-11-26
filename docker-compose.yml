@@ -1,0 +1,96 @@
+# Orquestacion de la solucion de microservicios: API Festivos + API Calendario
+# Uso:  docker compose up --build -d
+services:
+
+  # ---------- Base de datos NoSQL de festivos ----------
+  bdfestivos:
+    image: mongo:7
+    container_name: dockerbdfestivos
+    restart: unless-stopped
+    ports:
+      - "27018:27017"
+    volumes:
+      - mongo_festivos:/data/db
+      - ./bd-festivos/iniciarBDFestivos.js:/docker-entrypoint-initdb.d/iniciarBDFestivos.js:ro
+    networks:
+      - redfestivos
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # ---------- Microservicio API Festivos (Express + MongoDB) ----------
+  apifestivos:
+    build:
+      context: ./api-festivos
+    container_name: dockerapifestivos
+    restart: unless-stopped
+    environment:
+      PORT: 3030
+      MONGO_URI: mongodb://dockerbdfestivos:27017/festivos_db
+      DB_NAME: festivos_db
+    ports:
+      - "3000:3030"
+    depends_on:
+      bdfestivos:
+        condition: service_healthy
+    networks:
+      - redfestivos
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:3030/ || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # ---------- Base de datos relacional del calendario ----------
+  bdcalendario:
+    build:
+      context: ./bd-calendario
+    container_name: dockerbdcalendario
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: calendario
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_calendario:/var/lib/postgresql/data
+    networks:
+      - redfestivos
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d calendario"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # ---------- Microservicio API Calendario (Spring Boot + PostgreSQL) ----------
+  apicalendario:
+    build:
+      context: ./api-calendario
+    container_name: dockerapicalendario
+    restart: unless-stopped
+    environment:
+      SERVER_PORT: 8080
+      SPRING_DATASOURCE_URL: jdbc:postgresql://dockerbdcalendario:5432/calendario
+      SPRING_DATASOURCE_USERNAME: postgres
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      FESTIVOS_API_URL: http://dockerapifestivos:3030/api/festivos/obtener
+    ports:
+      - "8090:8080"
+    depends_on:
+      bdcalendario:
+        condition: service_healthy
+      apifestivos:
+        condition: service_healthy   # la API Calendario necesita los festivos para generar el anio
+    networks:
+      - redfestivos
+
+networks:
+  redfestivos:
+    driver: bridge
+
+volumes:
+  mongo_festivos:
+  postgres_calendario:
